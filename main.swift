@@ -1,4 +1,4 @@
-// Billable Timer — v0.5
+// Billable Timer — v0.6
 // A macOS menu bar app that tracks billable time.
 //  • Work: counts automatically while you use the keyboard/mouse, stops when idle.
 //  • Meeting / Brainstorm: switched on by you; keeps counting without typing.
@@ -404,6 +404,54 @@ struct UpdateBanner: View {
     }
 }
 
+/// The bar under the timer: drains while you're idle (Work), or counts down to a meeting's end time.
+struct CountdownBar: View {
+    @ObservedObject var m: DashboardModel
+
+    var body: some View {
+        let info = barInfo()
+        VStack(alignment: .leading, spacing: 5) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    Capsule()
+                        .fill(info.color)
+                        .frame(width: max(info.fraction > 0 ? 8 : 0, geo.size.width * info.fraction))
+                        .shadow(color: info.color.opacity(info.fraction > 0 ? 0.55 : 0), radius: 5)
+                        .animation(.linear(duration: 0.9), value: info.fraction)
+                }
+            }
+            .frame(height: 8)
+            Text(info.label).font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    func barInfo() -> (fraction: Double, color: Color, label: String) {
+        if m.state == .paused {
+            return (0, .gray, "Tracking is off until you press Resume.")
+        }
+        if m.mode != .work {
+            if let ends = m.modeEnds {
+                let total = max(1, ends.timeIntervalSince(Date()) + m.blockSeconds)
+                let left = max(0, ends.timeIntervalSinceNow)
+                return (left / total, m.mode.color, "Keeps counting without typing · ends in \(fmtMS(left)) (at \(hhmm(ends)))")
+            }
+            let how = m.modeFromMic ? "ends when your call ends" : "until you end it"
+            return (1, m.mode.color, "Keeps counting without typing · \(how)")
+        }
+        if m.state == .tracking {
+            let left = max(0, m.idleThreshold - m.idleSeconds)
+            let f = left / max(1, m.idleThreshold)
+            let color: Color = f > 0.5 ? ActivityType.work.color : (f > 0.2 ? .orange : .red)
+            let label = m.idleSeconds < 3
+                ? "Active · the bar drains while you're not typing or moving the mouse"
+                : "No input for \(fmtMS(m.idleSeconds)) · stops counting in \(fmtMS(left))"
+            return (f, color, label)
+        }
+        return (0, .orange, "Idle, not counting. Touch the keyboard or mouse to start, or switch to Meeting or Brainstorm.")
+    }
+}
+
 struct NowCard: View {
     @ObservedObject var m: DashboardModel
 
@@ -475,7 +523,7 @@ struct NowCard: View {
                         }
                     }
                 }
-                Text(footnote).font(.caption).foregroundColor(.secondary)
+                CountdownBar(m: m)
             }
         }
     }
