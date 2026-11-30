@@ -13,9 +13,9 @@ if [ -n "$BUILD_NUMBER" ]; then
 fi
 
 echo "-> Compiling"
-swiftc -O -swift-version 5 -target arm64-apple-macos12.0 main.swift -o "$OUT/BillableTimer-arm64" \
+swiftc -O -swift-version 5 -target arm64-apple-macos12.0 main.swift Invoices.swift -o "$OUT/BillableTimer-arm64" \
   -framework Cocoa -framework SwiftUI -framework ServiceManagement -framework CoreAudio
-swiftc -O -swift-version 5 -target x86_64-apple-macos12.0 main.swift -o "$OUT/BillableTimer-x86_64" \
+swiftc -O -swift-version 5 -target x86_64-apple-macos12.0 main.swift Invoices.swift -o "$OUT/BillableTimer-x86_64" \
   -framework Cocoa -framework SwiftUI -framework ServiceManagement -framework CoreAudio
 lipo -create "$OUT/BillableTimer-arm64" "$OUT/BillableTimer-x86_64" -output "$APP/Contents/MacOS/BillableTimer"
 rm "$OUT/BillableTimer-arm64" "$OUT/BillableTimer-x86_64"

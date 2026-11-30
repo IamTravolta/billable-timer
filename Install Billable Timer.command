@@ -26,7 +26,7 @@ cp Info.plist "$APP/Contents/Info.plist"
 
 # 2. Compile
 echo "-> Compiling (takes ~30 seconds)…"
-swiftc -O -swift-version 5 main.swift -o "$APP/Contents/MacOS/BillableTimer" \
+swiftc -O -swift-version 5 main.swift Invoices.swift -o "$APP/Contents/MacOS/BillableTimer" \
   -framework Cocoa -framework SwiftUI -framework ServiceManagement -framework CoreAudio
 
 # 3. App icon

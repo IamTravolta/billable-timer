@@ -1,4 +1,4 @@
-// Billable Timer — v0.4
+// Billable Timer — v0.5
 // A macOS menu bar app that tracks billable time.
 //  • Work: counts automatically while you use the keyboard/mouse, stops when idle.
 //  • Meeting / Brainstorm: switched on by you; keeps counting without typing.
@@ -75,6 +75,7 @@ struct LogEntry: Identifiable {
     let type: ActivityType
     let note: String
     var isLive: Bool = false
+    var key: String = ""     // stable id: "date start client", used to mark hours as invoiced
     var detail: String { note.isEmpty ? app : note }
 }
 
@@ -236,21 +237,26 @@ final class TimeLog {
         return text.components(separatedBy: "\n")
     }
 
-    func entries(on day: Date) -> [LogEntry] {
-        let key = dayKey(day)
+    private func parse(day: String?) -> [LogEntry] {
         var out: [LogEntry] = []
         for (idx, line) in lines().enumerated() where idx > 0 && !line.isEmpty {
             let f = parseCSVLine(line)
-            guard f.count >= 6, f[0] == key, let mins = Double(f[3]),
-                  let start = fullFmt.date(from: "\(f[0]) \(f[1])") else { continue }
+            guard f.count >= 6 else { continue }
+            if let day = day, f[0] != day { continue }
+            guard let mins = Double(f[3]), let start = fullFmt.date(from: "\(f[0]) \(f[1])") else { continue }
             let secs = mins * 60
             let type = f.count > 6 ? (ActivityType(rawValue: f[6]) ?? .work) : .work
             let note = f.count > 7 ? f[7] : ""
             out.append(LogEntry(id: idx, start: start, end: start.addingTimeInterval(secs),
-                                seconds: secs, client: f[4], app: f[5], type: type, note: note))
+                                seconds: secs, client: f[4], app: f[5], type: type, note: note,
+                                key: "\(f[0]) \(f[1]) \(f[4])"))
         }
         return out.sorted { $0.start < $1.start }
     }
+
+    func entries(on day: Date) -> [LogEntry] { parse(day: dayKey(day)) }
+
+    func allEntries() -> [LogEntry] { parse(day: nil) }
 
     func totals(on day: Date) -> [String: TimeInterval] {
         var out: [String: TimeInterval] = [:]
@@ -299,6 +305,7 @@ final class DashboardModel: ObservableObject {
     @Published var updateVersion: String?
     @Published var updateNotes = ""
     @Published var updateStatus: String?
+    @Published var invoicedKeys: Set<String> = []
 
     var rows: [LogEntry] {
         if let l = liveEntry { return entries + [l] }
@@ -438,6 +445,7 @@ struct NowCard: View {
                     Spacer()
                     Text("Today \(fmtClock(m.todayTotal)) · \(billableHours(m.todayTotal)) billable")
                         .foregroundColor(.secondary)
+                    Button(action: { m.app?.openInvoices() }) { Label("Invoices", systemImage: "doc.text") }
                 }
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -555,6 +563,9 @@ struct DayCard: View {
                                     TypeTag(type: e.type).frame(width: 90, alignment: .leading)
                                     Text("\(e.client) · \(e.detail)").foregroundColor(.secondary).lineLimit(1)
                                     Spacer()
+                                    if m.invoicedKeys.contains(e.key) {
+                                        Label("Invoiced", systemImage: "checkmark.seal").font(.caption).foregroundColor(.secondary)
+                                    }
                                     if e.isLive { Text("live").font(.caption).foregroundColor(e.type.color) }
                                 }
                                 .padding(.vertical, 8)
@@ -728,6 +739,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let log = TimeLog()
     let defaults = UserDefaults.standard
     let model = DashboardModel()
+    let billing = BillingStore()
+    var invoicesWindow: NSWindow?
     var statusItem: NSStatusItem!
     var ticker: Timer?
     var window: NSWindow?
@@ -781,6 +794,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         defaults.register(defaults: ["idleMinutes": 5, "clients": ["Unassigned"], "client": "Unassigned", "micSuggest": true])
         model.app = self
+        billing.app = self
 
         // Only one copy may run: close any older copy that is still open
         let me = ProcessInfo.processInfo.processIdentifier
@@ -1312,6 +1326,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func reloadEntries() {
         guard window != nil else { return }
         model.entries = log.entries(on: model.selectedDay)
+        model.invoicedKeys = billing.invoicedKeys
+    }
+
+    @objc func openInvoices() {
+        if invoicesWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 760),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                             backing: .buffered, defer: false)
+            w.title = "Invoices"
+            w.isReleasedWhenClosed = false
+            w.contentView = NSHostingView(rootView: InvoicesView(store: billing))
+            w.center()
+            invoicesWindow = w
+        }
+        billing.objectWillChange.send()
+        invoicesWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     func afterEdit() {
@@ -1413,6 +1444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item("💡 Start brainstorm…", #selector(startBrainstormFromMenu), key: "b"))
         }
         menu.addItem(item("Add time…", #selector(addTimeFromMenu)))
+        menu.addItem(item("Invoices…", #selector(openInvoices), key: "i"))
         menu.addItem(.separator())
 
         let clientItem = NSMenuItem(title: "Bill to: \(selectedClient)", action: nil, keyEquivalent: "")

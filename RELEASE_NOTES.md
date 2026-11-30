@@ -1,4 +1,2 @@
-Automatic updates: the app now checks for new versions and installs them with one click.
-Opening a new version also closes any older copy that is still running.
-
-Install: open BillableTimer.dmg and drag Billable Timer into Applications. First launch only: System Settings → Privacy & Security → Open Anyway.
+New: invoices. Set your business details, client addresses and hourly rates, then create a PDF invoice for any period in one click, with an optional timesheet attached.
+Template builder with logo, colour, layout, font and English or Dutch, with a live preview. Invoiced hours are marked so you never bill them twice.
