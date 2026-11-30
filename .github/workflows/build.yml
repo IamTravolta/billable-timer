@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
@@ -17,3 +20,13 @@ jobs:
         with:
           name: BillableTimer-dmg
           path: build/BillableTimer.dmg
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
+          TAG="v${VERSION}-build${{ github.run_number }}"
+          gh release create "$TAG" build/BillableTimer.dmg \
+            --title "Billable Timer ${VERSION}" \
+            --notes "Download BillableTimer.dmg, open it and drag Billable Timer into Applications. First launch: System Settings → Privacy & Security → Open Anyway." \
+            --latest
