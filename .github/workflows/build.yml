@@ -1,0 +1,19 @@
+name: Build Mac app
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift version
+        run: swiftc --version
+      - name: Build .dmg
+        run: bash build-dmg.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BillableTimer-dmg
+          path: build/BillableTimer.dmg
