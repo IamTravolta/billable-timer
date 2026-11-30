@@ -8,6 +8,9 @@ APP="$OUT/BillableTimer.app"
 rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
+if [ -n "$BUILD_NUMBER" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+fi
 
 echo "-> Compiling"
 swiftc -O -swift-version 5 -target arm64-apple-macos12.0 main.swift -o "$OUT/BillableTimer-arm64" \

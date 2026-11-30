@@ -15,7 +15,10 @@ jobs:
       - name: Swift version
         run: swiftc --version
       - name: Build .dmg
-        run: bash build-dmg.sh
+        run: |
+          export BUILD_NUMBER=$((1000 + ${{ github.run_number }}))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          bash build-dmg.sh
       - uses: actions/upload-artifact@v4
         with:
           name: BillableTimer-dmg
@@ -25,8 +28,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Info.plist)
-          TAG="v${VERSION}-build${{ github.run_number }}"
+          TAG="v${VERSION}-build${BUILD_NUMBER}"
           gh release create "$TAG" build/BillableTimer.dmg \
             --title "Billable Timer ${VERSION}" \
-            --notes "Download BillableTimer.dmg, open it and drag Billable Timer into Applications. First launch: System Settings → Privacy & Security → Open Anyway." \
+            --notes-file RELEASE_NOTES.md \
             --latest

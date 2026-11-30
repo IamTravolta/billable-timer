@@ -1,4 +1,4 @@
-# Billable Timer v0.3 (prototype)
+# Billable Timer v0.4 (prototype)
 
 A Mac app that starts timing as soon as you touch the keyboard, mouse or trackpad, in any app. It stops by itself when you go idle or lock your Mac, and it logs your time per client.
 
@@ -30,6 +30,9 @@ Open it from the menu bar timer → **Open Dashboard** (⌘D). It shows:
 - When you come back after a break, it asks whether the time was a meeting, brainstorming, other work, or not billable.
 - Sleep, screen lock and screen off always stop the clock.
 - **Always bill <App> to <Client>**: a rule, e.g. every minute in Figma goes to Acme.
+
+## Updates
+The app checks this repository's Releases for a new version at launch and every 6 hours. When there is one, you'll see **⬆︎** next to the menu bar timer and a banner in the Dashboard. Click **Install update** and the app downloads the new version, replaces itself and reopens. You can also check by hand under **Settings → Check for updates now**.
 
 ## Your data
 Saved only on your Mac: `~/Library/Application Support/BillableTimer/timelog.csv`. You can open it from the Dashboard (**Open CSV**) in Excel or Numbers.

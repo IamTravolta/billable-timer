@@ -1,10 +1,11 @@
-// Billable Timer — v0.3
+// Billable Timer — v0.4
 // A macOS menu bar app that tracks billable time.
 //  • Work: counts automatically while you use the keyboard/mouse, stops when idle.
 //  • Meeting / Brainstorm: switched on by you; keeps counting without typing.
 //  • Suggests logging a meeting when your microphone is in use (never listens).
 //  • Dashboard: live timer, totals per type and client, day timeline, editable log,
 //    and "Add time" for anything you forgot to track.
+//  • Checks GitHub for new versions and installs them with one click.
 //
 // Privacy: never records keystrokes or audio. It only reads "seconds since last input",
 // "which app is in front" and "is the microphone in use".
@@ -171,6 +172,15 @@ func micInUse() -> Bool {
     return running != 0
 }
 
+struct ReleaseInfo {
+    let build: Int
+    let version: String
+    let notes: String
+    let dmgURL: URL
+}
+
+let releasesAPI = URL(string: "https://api.github.com/repos/IamTravolta/billable-timer/releases/latest")!
+
 // MARK: - Time log (CSV in ~/Library/Application Support/BillableTimer)
 
 final class TimeLog {
@@ -286,6 +296,9 @@ final class DashboardModel: ObservableObject {
     @Published var clients: [String] = []
     @Published var selectedClient = ""
     @Published var showAdd = false
+    @Published var updateVersion: String?
+    @Published var updateNotes = ""
+    @Published var updateStatus: String?
 
     var rows: [LogEntry] {
         if let l = liveEntry { return entries + [l] }
@@ -332,6 +345,7 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            if let v = m.updateVersion { UpdateBanner(m: m, version: v) }
             NowCard(m: m)
             HStack(spacing: 12) {
                 ForEach(ActivityType.allCases) { t in
@@ -353,6 +367,33 @@ struct DashboardView: View {
         .frame(minWidth: 900, minHeight: 660)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(isPresented: $m.showAdd) { AddTimeSheet(m: m) }
+    }
+}
+
+struct UpdateBanner: View {
+    @ObservedObject var m: DashboardModel
+    let version: String
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle.fill").foregroundColor(.accentColor).font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Billable Timer \(version) is available").fontWeight(.medium)
+                if !m.updateNotes.isEmpty {
+                    Text(m.updateNotes).font(.caption).foregroundColor(.secondary).lineLimit(2)
+                }
+            }
+            Spacer()
+            if let status = m.updateStatus {
+                ProgressView().controlSize(.small)
+                Text(status).foregroundColor(.secondary)
+            } else {
+                Button("Install update") { m.app?.installUpdate() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.accentColor.opacity(0.25), lineWidth: 1))
     }
 }
 
@@ -708,6 +749,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var modeFromMic = false
     var lastStillCheck = Date()
 
+    // Updates
+    var availableUpdate: ReleaseInfo?
+    var updateTimer: Timer?
+    var currentBuild: Int { Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0") ?? 0 }
+    var currentVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
+
     // Microphone
     var micOnSince: Date?
     var micOffSince: Date?
@@ -735,6 +782,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.register(defaults: ["idleMinutes": 5, "clients": ["Unassigned"], "client": "Unassigned", "micSuggest": true])
         model.app = self
 
+        // Only one copy may run: close any older copy that is still open
+        let me = ProcessInfo.processInfo.processIdentifier
+        for other in NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+        where other.processIdentifier != me {
+            other.terminate()
+        }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         let menu = NSMenu()
@@ -757,6 +811,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tick()
         enableLoginItemOnFirstRun()
         openDashboard()
+
+        // Check for a new version shortly after launch, then every 6 hours
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.checkForUpdates(manual: false) }
+        let ut = Timer(timeInterval: 6 * 3600, target: self, selector: #selector(periodicUpdateCheck),
+                       userInfo: nil, repeats: true)
+        RunLoop.main.add(ut, forMode: .common)
+        updateTimer = ut
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -927,7 +988,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else if mode != .work { icon = mode.menuIcon }
         else { icon = current != nil ? "⏱" : "💤" }
         let client = current?.client ?? (appRules[lastApp] ?? selectedClient)
-        statusItem.button?.title = "\(icon) \(fmtClock(all)) · \(client)"
+        let badge = availableUpdate != nil ? " ⬆︎" : ""
+        statusItem.button?.title = "\(icon) \(fmtClock(all)) · \(client)\(badge)"
     }
 
     // MARK: Modes
@@ -1087,6 +1149,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         callPanel = nil
     }
 
+    // MARK: Updates
+
+    @objc func periodicUpdateCheck() { checkForUpdates(manual: false) }
+
+    @objc func checkForUpdatesFromMenu() { checkForUpdates(manual: true) }
+
+    func checkForUpdates(manual: Bool) {
+        var req = URLRequest(url: releasesAPI)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 20
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            var info: ReleaseInfo?
+            if let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = json["tag_name"] as? String,
+               let assets = json["assets"] as? [[String: Any]],
+               let asset = assets.first(where: { ($0["name"] as? String)?.hasSuffix(".dmg") == true }),
+               let urlString = asset["browser_download_url"] as? String,
+               let url = URL(string: urlString) {
+                // Tags look like v0.4-build1004
+                let parts = tag.components(separatedBy: "-build")
+                let build = Int(parts.last ?? "") ?? 0
+                let version = parts.first.map { $0.hasPrefix("v") ? String($0.dropFirst()) : $0 } ?? tag
+                let body = (json["body"] as? String ?? "")
+                    .components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                    .prefix(2).joined(separator: " ")
+                info = ReleaseInfo(build: build, version: version, notes: body, dmgURL: url)
+            }
+            DispatchQueue.main.async { self.handleUpdateCheck(info, manual: manual, gotAnswer: data != nil) }
+        }.resume()
+    }
+
+    func handleUpdateCheck(_ info: ReleaseInfo?, manual: Bool, gotAnswer: Bool) {
+        if let info = info, info.build > currentBuild {
+            availableUpdate = info
+            model.updateVersion = info.version
+            model.updateNotes = info.notes
+            updateTitle()
+            if manual { openDashboard() }
+            return
+        }
+        guard manual else { return }
+        let a = NSAlert()
+        if info != nil || gotAnswer {
+            a.messageText = "You're up to date"
+            a.informativeText = "Billable Timer \(currentVersion) is the newest version."
+        } else {
+            a.messageText = "Couldn't check for updates"
+            a.informativeText = "Check your internet connection and try again."
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        isPrompting = true
+        a.runModal()
+        isPrompting = false
+    }
+
+    @objc func installUpdate() {
+        guard let rel = availableUpdate, model.updateStatus == nil else { return }
+        openDashboard()
+        model.updateStatus = "Downloading…"
+        URLSession.shared.downloadTask(with: rel.dmgURL) { tmp, _, _ in
+            var dmg: URL?
+            if let tmp = tmp {
+                let dest = FileManager.default.temporaryDirectory.appendingPathComponent("BillableTimer-update.dmg")
+                try? FileManager.default.removeItem(at: dest)
+                if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { dmg = dest }
+            }
+            DispatchQueue.main.async {
+                if let dmg = dmg { self.applyUpdate(dmg: dmg) } else { self.updateFailed() }
+            }
+        }.resume()
+    }
+
+    func updateFailed() {
+        model.updateStatus = nil
+        let a = NSAlert()
+        a.messageText = "The update couldn't be downloaded"
+        a.informativeText = "Check your internet connection and try again."
+        NSApp.activate(ignoringOtherApps: true)
+        isPrompting = true
+        a.runModal()
+        isPrompting = false
+    }
+
+    /// Hands the swap to a small helper script: it waits for this app to quit,
+    /// replaces the app with the new one from the disk image, and opens it again.
+    func applyUpdate(dmg: URL) {
+        model.updateStatus = "Installing…"
+        let target = Bundle.main.bundlePath
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let script = """
+        #!/bin/bash
+        MNT=$(mktemp -d /tmp/billabletimer-mnt.XXXXXX)
+        hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "\(dmg.path)" >/dev/null || exit 1
+        while kill -0 \(pid) 2>/dev/null; do sleep 0.3; done
+        rm -rf "\(target).new"
+        if ditto "$MNT/BillableTimer.app" "\(target).new"; then
+          rm -rf "\(target)"
+          mv "\(target).new" "\(target)"
+        fi
+        hdiutil detach "$MNT" >/dev/null 2>&1
+        xattr -dr com.apple.quarantine "\(target)" 2>/dev/null
+        open "\(target)"
+        """
+        let scriptURL = FileManager.default.temporaryDirectory.appendingPathComponent("billabletimer-update.sh")
+        do {
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/bash")
+            p.arguments = ["-c", "nohup /bin/bash '\(scriptURL.path)' >/dev/null 2>&1 &"]
+            try p.run()
+        } catch {
+            updateFailed()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+    }
+
     // MARK: Dashboard plumbing
 
     @objc func openDashboard() {
@@ -1215,6 +1396,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let totals = todayTotals()
         let all = totals.values.reduce(0, +)
 
+        if let u = availableUpdate {
+            menu.addItem(item("⬆︎ Install update (\(u.version))", #selector(installUpdate)))
+            menu.addItem(.separator())
+        }
         menu.addItem(item("Open Dashboard", #selector(openDashboard), key: "d"))
         menu.addItem(label("Today: \(fmtLong(all))  ·  billable \(billableHours(all))"))
         menu.addItem(.separator())
@@ -1291,6 +1476,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             i.state = SMAppService.mainApp.status == .enabled ? .on : .off
             sm.addItem(i)
         }
+        sm.addItem(item("Check for updates now", #selector(checkForUpdatesFromMenu)))
+        sm.addItem(label("Version \(currentVersion) (build \(currentBuild))"))
         sm.addItem(.separator())
         sm.addItem(item("Open time log (CSV)", #selector(openLog)))
         sm.addItem(item("Show log in Finder", #selector(revealLog)))
